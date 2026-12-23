@@ -1,6 +1,7 @@
 # LifeNest – Project rules
 
 Read `ARCHITECTURE.md` first. It lists the project decisions (stack, environments, database, workflow) and the rules for coding agents. Do not change those decisions without asking.
+Never read `guide-*.md` and `important-guides.md`.
 
 ## Cloudflare Workers
 
@@ -64,3 +65,12 @@ If the application uses Durable Objects or Workflows, refer to the relevant best
 
 - Durable Objects: [Rules of Durable Objects](https://developers.cloudflare.com/durable-objects/best-practices/rules-of-durable-objects/)
 - Workflows: [Rules of Workflows](https://developers.cloudflare.com/workflows/build/rules-of-workflows/)
+
+## Where things are
+
+- **Git repository**: the `lifenest-app/` subfolder of the `LifeNest` workspace, not the parent folder. Run all `git`, `npm` and `wrangler` commands from `lifenest-app/`.
+- **Wrangler config**: `lifenest-app/wrangler.jsonc`. Environments:
+  - prod (top level): worker `lifenest-app`, D1 database `lifenest-db` (binding `DB`).
+  - `dev` (`--env dev`): worker `lifenest-app-dev`, D1 database `lifenest-db-dev` (binding `DB`).
+- **Local D1 state**: `lifenest-app/.wrangler/` (e.g. `.wrangler/state/v3/d1`). It is git-ignored and never committed.
+- **Temporary files** (test SQL scripts, scratch files, etc.) stay outside the repository.
