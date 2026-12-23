@@ -14,6 +14,14 @@ export function verifyWebhookSecret(
 		return { valid: false, reason: 'missing header' };
 	}
 
+	if (!constantTimeEqual(received, expected)) {
+		return { valid: false, reason: 'invalid secret' };
+	}
+
+	return { valid: true };
+}
+
+export function constantTimeEqual(received: string, expected: string): boolean {
 	const encoder = new TextEncoder();
 	const receivedBytes = encoder.encode(received);
 	const expectedBytes = encoder.encode(expected);
@@ -25,9 +33,5 @@ export function verifyWebhookSecret(
 		mismatch |= r ^ expectedBytes[i];
 	}
 
-	if (mismatch !== 0) {
-		return { valid: false, reason: 'invalid secret' };
-	}
-
-	return { valid: true };
+	return mismatch === 0;
 }
