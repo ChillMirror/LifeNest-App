@@ -18,6 +18,7 @@ export interface RegistrationState {
 	pending_code_hash: string | null;
 	pending_step: string | null;
 	pending_created_at: UtcTimestamp | null;
+	pending_code_message_id: number | null;
 	updated_at: UtcTimestamp;
 	ended_at: UtcTimestamp | null;
 }
@@ -30,11 +31,10 @@ export type RegistrationStartEvent =
 	| 'restart_after_pending_expiry'
 	| 'resume_pending';
 
-export interface RegistrationStartDecision {
+export interface RegistrationStartUnlockedDecision {
 	state: RegistrationState;
 	shouldWrite: boolean;
-	event: RegistrationStartEvent;
-	blockedUntil?: UtcTimestamp;
+	event: Exclude<RegistrationStartEvent, 'connect_locked'>;
 }
 
 export interface RegistrationStartLockedDecision {
@@ -43,6 +43,8 @@ export interface RegistrationStartLockedDecision {
 	event: 'connect_locked';
 	blockedUntil: UtcTimestamp;
 }
+
+export type RegistrationStartDecision = RegistrationStartUnlockedDecision | RegistrationStartLockedDecision;
 
 export interface PreviousAccountBanUpdate {
 	banned: 1;
@@ -100,8 +102,22 @@ function createFreshRegistrationState(now: UtcTimestamp): RegistrationState {
 		pending_code_hash: null,
 		pending_step: null,
 		pending_created_at: null,
+		pending_code_message_id: null,
 		updated_at: now,
 		ended_at: null,
+	};
+}
+
+// Empties every pending_* field (failed_registrations and the ban are kept).
+export function clearPendingRegistration(state: RegistrationState, now: UtcTimestamp): RegistrationState {
+	return {
+		...state,
+		pending_username: null,
+		pending_code_hash: null,
+		pending_step: null,
+		pending_created_at: null,
+		pending_code_message_id: null,
+		updated_at: now,
 	};
 }
 
@@ -153,23 +169,8 @@ export function isPendingRegistrationExpired(state: RegistrationState, now: UtcT
 export function decideRegistrationStart(
 	state: RegistrationState | null,
 	now: UtcTimestamp,
-	connectGuard?: null | undefined,
-): RegistrationStartDecision;
-export function decideRegistrationStart(
-	state: RegistrationState,
-	now: UtcTimestamp,
-	connectGuard?: ConnectGuardState | null,
-): RegistrationStartDecision;
-export function decideRegistrationStart(
-	state: RegistrationState | null,
-	now: UtcTimestamp,
-	connectGuard: ConnectGuardState | null,
-): RegistrationStartDecision | RegistrationStartLockedDecision;
-export function decideRegistrationStart(
-	state: RegistrationState | null,
-	now: UtcTimestamp,
 	connectGuard: ConnectGuardState | null = null,
-): RegistrationStartDecision | RegistrationStartLockedDecision {
+): RegistrationStartDecision {
 	const blockedUntil = getActiveConnectLockoutUntil(state, now, connectGuard);
 	if (blockedUntil !== null) {
 		return {
@@ -206,14 +207,7 @@ export function decideRegistrationStart(
 
 	if (hasPendingRegistration(state) && isPendingRegistrationExpired(state, now)) {
 		return {
-			state: {
-				...state,
-				pending_username: null,
-				pending_code_hash: null,
-				pending_step: null,
-				pending_created_at: null,
-				updated_at: now,
-			},
+			state: clearPendingRegistration(state, now),
 			shouldWrite: true,
 			event: 'restart_after_pending_expiry',
 		};
@@ -314,14 +308,9 @@ export function recordRegistrationNewCode(state: RegistrationState, now: UtcTime
 	if (nextFailed >= MAX_FAILED_REGISTRATIONS) {
 		return {
 			state: {
-				...state,
+				...clearPendingRegistration(state, now),
 				failed_registrations: nextFailed,
 				banned_until: addDays(now, REGISTRATION_BAN_DAYS),
-				pending_username: null,
-				pending_code_hash: null,
-				pending_step: null,
-				pending_created_at: null,
-				updated_at: now,
 			},
 			shouldWrite: true,
 			event: 'ban_applied',
