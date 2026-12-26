@@ -1,9 +1,13 @@
+import { isConnectLocked, type ConnectGuardState } from './connectGuard';
 import { addDays, addHours, type UtcTimestamp } from './utcTimestamp';
 
 export const PENDING_REGISTRATION_TTL_HOURS = 24;
 export const REGISTRATION_ROW_EXPIRY_DAYS = 15;
 export const REGISTRATION_BAN_DAYS = 15;
 export const MAX_FAILED_REGISTRATIONS = 3;
+export const ACCOUNT_REPLACED_BANNED_BY = 'S' as const;
+export const ACCOUNT_REPLACED_BAN_REASON = 'registered a new account' as const;
+export const ACCOUNT_REPLACED_HISTORY_ENDED_BY = 'R' as const;
 
 // Subset of latest_tg_state columns used by registration guard rules.
 export interface RegistrationState {
@@ -20,8 +24,9 @@ export interface RegistrationState {
 
 export type RegistrationStartEvent =
 	| 'start_fresh'
-	| 'already_registered'
+	| 'confirmation_required'
 	| 'banned'
+	| 'connect_locked'
 	| 'restart_after_pending_expiry'
 	| 'resume_pending';
 
@@ -29,7 +34,49 @@ export interface RegistrationStartDecision {
 	state: RegistrationState;
 	shouldWrite: boolean;
 	event: RegistrationStartEvent;
+	blockedUntil?: UtcTimestamp;
 }
+
+export interface RegistrationStartLockedDecision {
+	state: RegistrationState | null;
+	shouldWrite: false;
+	event: 'connect_locked';
+	blockedUntil: UtcTimestamp;
+}
+
+export interface PreviousAccountBanUpdate {
+	banned: 1;
+	banned_by: typeof ACCOUNT_REPLACED_BANNED_BY;
+	ban_reason: typeof ACCOUNT_REPLACED_BAN_REASON;
+	banned_at: UtcTimestamp;
+	tg_id: 0;
+	history_ended_by: typeof ACCOUNT_REPLACED_HISTORY_ENDED_BY;
+	history_ended_at: UtcTimestamp;
+}
+
+export type ConfirmRegistrationReplaceEvent = 'replace_account' | 'connect_locked' | 'not_registered';
+
+export type ConfirmRegistrationReplaceDecision =
+	| {
+			event: 'replace_account';
+			shouldWrite: true;
+			replaceRow: true;
+			state: RegistrationState;
+			previousAccount: PreviousAccountBanUpdate;
+	  }
+	| {
+			event: 'connect_locked';
+			shouldWrite: false;
+			replaceRow: false;
+			state: RegistrationState | null;
+			blockedUntil: UtcTimestamp;
+	  }
+	| {
+			event: 'not_registered';
+			shouldWrite: false;
+			replaceRow: false;
+			state: RegistrationState | null;
+	  };
 
 export type RegistrationNewCodeEvent =
 	| 'banned'
@@ -62,6 +109,22 @@ function hasPendingRegistration(state: RegistrationState): boolean {
 	return state.pending_step !== null || state.pending_created_at !== null;
 }
 
+function getActiveConnectLockoutUntil(
+	state: RegistrationState | null,
+	now: UtcTimestamp,
+	connectGuard: ConnectGuardState | null,
+): UtcTimestamp | null {
+	if (!isConnectLocked(connectGuard, now) || connectGuard === null || connectGuard.locked_until === null) {
+		return null;
+	}
+
+	if (state !== null && state.ended_at === null && !state.user_created && isRegistrationBanned(state, now) && state.banned_until !== null) {
+		return state.banned_until > connectGuard.locked_until ? state.banned_until : connectGuard.locked_until;
+	}
+
+	return connectGuard.locked_until;
+}
+
 export function isRegistrationBanned(state: RegistrationState | null, now: UtcTimestamp): boolean {
 	return state !== null && state.banned_until !== null && state.banned_until > now;
 }
@@ -81,12 +144,42 @@ export function isPendingRegistrationExpired(state: RegistrationState, now: UtcT
 }
 
 // Decides how to handle /register in strict priority order:
+// 0. active /connect lockout -> reject with latest block date (lockout or active registration ban), do not write
 // a. no row, ended row, or expired open row -> start fresh with zeroed counters
-// b. account already created -> inform user, do not write
+// b. account already created -> ask for confirmation before replacing the account, do not write
 // c. banned (banned_until in the future) -> reject, do not write
 // d. pending registration older than 24 h -> clear pending fields (keeping failed_registrations) and restart
 // e. otherwise -> resume active pending registration (do not write), or start if no pending step is active
-export function decideRegistrationStart(state: RegistrationState | null, now: UtcTimestamp): RegistrationStartDecision {
+export function decideRegistrationStart(
+	state: RegistrationState | null,
+	now: UtcTimestamp,
+	connectGuard?: null | undefined,
+): RegistrationStartDecision;
+export function decideRegistrationStart(
+	state: RegistrationState,
+	now: UtcTimestamp,
+	connectGuard?: ConnectGuardState | null,
+): RegistrationStartDecision;
+export function decideRegistrationStart(
+	state: RegistrationState | null,
+	now: UtcTimestamp,
+	connectGuard: ConnectGuardState | null,
+): RegistrationStartDecision | RegistrationStartLockedDecision;
+export function decideRegistrationStart(
+	state: RegistrationState | null,
+	now: UtcTimestamp,
+	connectGuard: ConnectGuardState | null = null,
+): RegistrationStartDecision | RegistrationStartLockedDecision {
+	const blockedUntil = getActiveConnectLockoutUntil(state, now, connectGuard);
+	if (blockedUntil !== null) {
+		return {
+			state,
+			shouldWrite: false,
+			event: 'connect_locked',
+			blockedUntil,
+		};
+	}
+
 	if (state === null || state.ended_at !== null || isRegistrationRowExpired(state, now)) {
 		return {
 			state: createFreshRegistrationState(now),
@@ -99,7 +192,7 @@ export function decideRegistrationStart(state: RegistrationState | null, now: Ut
 		return {
 			state,
 			shouldWrite: false,
-			event: 'already_registered',
+			event: 'confirmation_required',
 		};
 	}
 
@@ -141,6 +234,50 @@ export function decideRegistrationStart(state: RegistrationState | null, now: Ut
 		},
 		shouldWrite: true,
 		event: 'start_fresh',
+	};
+}
+
+// Applies the second confirmation when a connected user runs /register to replace their account.
+// Refuses without writing while a /connect lockout is active or when there is no connected account row.
+export function confirmRegistrationReplacement(
+	state: RegistrationState | null,
+	now: UtcTimestamp,
+	connectGuard: ConnectGuardState | null = null,
+): ConfirmRegistrationReplaceDecision {
+	const blockedUntil = getActiveConnectLockoutUntil(state, now, connectGuard);
+	if (blockedUntil !== null) {
+		return {
+			event: 'connect_locked',
+			shouldWrite: false,
+			replaceRow: false,
+			state,
+			blockedUntil,
+		};
+	}
+
+	if (state === null || state.ended_at !== null || !state.user_created) {
+		return {
+			event: 'not_registered',
+			shouldWrite: false,
+			replaceRow: false,
+			state,
+		};
+	}
+
+	return {
+		event: 'replace_account',
+		shouldWrite: true,
+		replaceRow: true,
+		state: createFreshRegistrationState(now),
+		previousAccount: {
+			banned: 1,
+			banned_by: ACCOUNT_REPLACED_BANNED_BY,
+			ban_reason: ACCOUNT_REPLACED_BAN_REASON,
+			banned_at: now,
+			tg_id: 0,
+			history_ended_by: ACCOUNT_REPLACED_HISTORY_ENDED_BY,
+			history_ended_at: now,
+		},
 	};
 }
 
