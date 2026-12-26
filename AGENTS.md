@@ -1,8 +1,9 @@
 # LifeNest – Project rules
 
 Read `ARCHITECTURE.md` first. It lists the project decisions (stack, environments, database, workflow) and the rules for coding agents. Do not change those decisions without asking.
-Never read `guide-*.md` and `important-guides.md`.
+Never read `.personal` folder.
 Apply every new migration to both the local dev database and the remote dev database. Only apply a migration to production when the user explicitly asks.
+Never add or change anything that was not asked. Report any deviation.
 
 ## Cloudflare Workers
 
