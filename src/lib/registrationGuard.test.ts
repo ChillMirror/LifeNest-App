@@ -7,6 +7,8 @@ import {
 	isRegistrationBanned,
 	isRegistrationRowExpired,
 	recordRegistrationNewCode,
+	type RegistrationStartDecision,
+	type RegistrationStartUnlockedDecision,
 	type RegistrationState,
 } from './registrationGuard';
 import { addDays, addHours, addMinutes } from './utcTimestamp';
@@ -22,10 +24,19 @@ function makeState(overrides: Partial<RegistrationState> = {}): RegistrationStat
 		pending_code_hash: null,
 		pending_step: null,
 		pending_created_at: null,
+		pending_code_message_id: null,
 		updated_at: BASE_TIME,
 		ended_at: null,
 		...overrides,
 	};
+}
+
+// decideRegistrationStart returns a union: narrow it when the test expects no /connect lockout.
+function notLocked(decision: RegistrationStartDecision): RegistrationStartUnlockedDecision {
+	if (decision.event === 'connect_locked') {
+		throw new Error('Expected a decision that is not a /connect lockout');
+	}
+	return decision;
 }
 
 function makeConnectGuard(overrides: Partial<ConnectGuardState> = {}): ConnectGuardState {
@@ -81,7 +92,7 @@ describe('decideRegistrationStart', () => {
 			user_created: true,
 			ended_at: addHours(BASE_TIME, -1),
 		});
-		const decision = decideRegistrationStart(ended, BASE_TIME);
+		const decision = notLocked(decideRegistrationStart(ended, BASE_TIME));
 		expect(decision.event).toBe('start_fresh');
 		expect(decision.shouldWrite).toBe(true);
 		expect(decision.state.failed_registrations).toBe(0);
@@ -144,7 +155,7 @@ describe('decideRegistrationStart', () => {
 			updated_at: BASE_TIME,
 		});
 		const now = addHours(BASE_TIME, 24);
-		const decision = decideRegistrationStart(expiredPending, now);
+		const decision = notLocked(decideRegistrationStart(expiredPending, now));
 		expect(decision.event).toBe('restart_after_pending_expiry');
 		expect(decision.shouldWrite).toBe(true);
 		expect(decision.state).toEqual({
@@ -168,7 +179,7 @@ describe('decideRegistrationStart', () => {
 			updated_at: BASE_TIME,
 		});
 		const now = addHours(BASE_TIME, 23);
-		const decision = decideRegistrationStart(activePending, now);
+		const decision = notLocked(decideRegistrationStart(activePending, now));
 		expect(decision.event).toBe('resume_pending');
 		expect(decision.shouldWrite).toBe(false);
 		expect(decision.state).toBe(activePending);
@@ -182,7 +193,7 @@ describe('decideRegistrationStart', () => {
 			banned_until: banUntil,
 			updated_at: BASE_TIME,
 		});
-		const decision = decideRegistrationStart(banned, banUntil);
+		const decision = notLocked(decideRegistrationStart(banned, banUntil));
 		expect(decision.event).toBe('start_fresh');
 		expect(decision.shouldWrite).toBe(true);
 		expect(decision.state.failed_registrations).toBe(0);
@@ -401,5 +412,35 @@ describe('recordRegistrationNewCode', () => {
 			shouldWrite: false,
 			event: 'pending_expired',
 		});
+	});
+});
+
+describe('pending_code_message_id', () => {
+	const withCode = {
+		pending_username: 'alice1234',
+		pending_code_hash: 'hash1',
+		pending_step: 'save_code',
+		pending_created_at: BASE_TIME,
+		pending_code_message_id: 42,
+	};
+
+	it('is emptied with the other pending fields when the pending registration expires', () => {
+		const decision = notLocked(decideRegistrationStart(makeState(withCode), addHours(BASE_TIME, 24)));
+		expect(decision.event).toBe('restart_after_pending_expiry');
+		expect(decision.state.pending_code_message_id).toBeNull();
+	});
+
+	it('is emptied with the other pending fields when the 3rd /newcode applies the ban', () => {
+		const decision = recordRegistrationNewCode(makeState({ ...withCode, failed_registrations: 2 }), addMinutes(BASE_TIME, 5));
+		expect(decision.event).toBe('ban_applied');
+		expect(decision.state.pending_code_message_id).toBeNull();
+	});
+
+	it('is kept by a recorded /newcode failure and starts empty after an account replacement', () => {
+		const recorded = recordRegistrationNewCode(makeState(withCode), addMinutes(BASE_TIME, 5));
+		expect(recorded.state.pending_code_message_id).toBe(42);
+
+		const replaced = confirmRegistrationReplacement(makeState({ user_created: true }), BASE_TIME);
+		expect(replaced.state?.pending_code_message_id).toBeNull();
 	});
 });
