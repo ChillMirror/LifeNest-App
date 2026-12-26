@@ -1,6 +1,5 @@
 import { type Bot, webhookCallback } from 'grammy';
 import type { BotContext } from './commands/start';
-import { findUserStateByTgId } from './db/users';
 import { verifyWebhookSecret } from './lib/webhookSecret';
 import { createBot } from './telegram/bot';
 
@@ -12,11 +11,11 @@ function getWebhookHandler(env: Env): (request: Request) => Promise<Response> {
 	activeDb = env.DB;
 
 	if (!bot || !handleWebhook) {
-		bot = createBot(env.TELEGRAM_BOT_TOKEN, (tgId) => {
+		bot = createBot(env.TELEGRAM_BOT_TOKEN, () => {
 			if (!activeDb) {
 				throw new Error('D1 database binding is not available');
 			}
-			return findUserStateByTgId(activeDb, tgId);
+			return activeDb;
 		});
 		handleWebhook = webhookCallback(bot, 'cloudflare-mod');
 	}

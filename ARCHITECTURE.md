@@ -59,6 +59,9 @@ Tables: `users`, `tg_id_history`, `latest_tg_state`, `connect_guard`, `moods`, `
 - **users**: `tg_id` is `0` when no Telegram account is linked; a partial unique index enforces uniqueness only when `tg_id <> 0`. Ban state is tracked with `banned` (`0`/`1`), `banned_by` (single `[A-Z0-9]` code), `ban_reason`, and `banned_at`.
 - **tg_id_history**: history of `tg_id` links per `user_id`. No foreign-key cascade on `user_id` so history is preserved when a user is deleted. `ended_by` (single `[A-Z0-9]` code) is empty while the row is active; values: `0` normal, `S` system, `A` admin, `R` new registration.
 - **latest_tg_state**: sign-up/connect state per Telegram "instance" of a `tg_id`, updated in place. `ended_at` empty means the row is current; a partial unique index allows only one current row per `tg_id`.
+  - Pending sign-up fields, all emptied together when the sign-up is cancelled, abandoned, banned or completed: `pending_username`, `pending_code_hash`, `pending_step` (`confirm_username`, `save_code`, `choose_alert`), `pending_created_at` (a pending sign-up expires after 24 h) and `pending_code_message_id` (Telegram message id of the message that shows the recovery code, added by migration `0006`).
+  - `pending_code_message_id` is what makes the "I saved it" button of an old code message harmless: only the button of the message stored there is accepted. When a new code is sent, the old code message is deleted (if the deletion fails, the flow continues).
+  - `failed_registrations` counts `/newcode` requests made at `save_code`; the 3rd one sets `banned_until` (15 days) and abandons the pending sign-up.
 - **connect_guard**: `/connect` lockout state per `tg_id`. Columns: `tg_id` (primary key), `attempts`, `stage` (0 to 4), `locked_until`, `created_at`, `updated_at`.
   - `stage` is the number of lockouts already applied (`0` = none yet, `1` = 5 failed attempts then 30 min, `2` = 5+3 then 6 h, `3` = 5+3+2 then 18 h, `4` = 5+3+2+2 then 24 h).
   - `attempts` counts failed attempts since the last lockout.
@@ -80,6 +83,17 @@ Each account is protected by a recovery code, which lets a user link a new Teleg
 - `/connect <code>` links a new Telegram account to an existing one.
 - `/newcode` generates a new recovery code.
 - Recovery codes are stored **hashed**, never in clear text.
+
+### `/register` flow
+
+`/register <username>` → `confirm_username` → `save_code` → `choose_alert` → account created. Code: `src/commands/register.ts` (flow, Telegram side effects injected through `RegistrationIO`), rules in `src/lib/registrationGuard.ts`, D1 access in `src/db/`.
+
+- Every update of a user first goes through `handleRegistration`. A `/connect` lockout (M13) or a registration ban (M14) answers every message and button and writes nothing.
+- During a pending sign-up, any message repeats the question of the current step; `/register` shows M9 first. Buttons of an old message (old code, old step) change nothing and repeat the current question.
+- `/newcode` at `save_code` counts a failure (`recordRegistrationNewCode`); at `choose_alert` it sends a new code without counting and goes back to `save_code`; at `confirm_username` it repeats M3. Outside a sign-up it is not handled yet.
+- The account is created in a single `db.batch()` (`users`, `tg_id_history`, `latest_tg_state`). If the username was taken in the meantime, nothing is written except clearing the pending sign-up.
+- A connected user running `/register` gets two warnings (stateless: the requested username travels in the button's `callback_data`). Nothing is written before "Yes, ban it", which bans the old account, closes its `tg_id_history` and `latest_tg_state` rows and opens the new `latest_tg_state` row in a single `db.batch()`.
+- Block times (M13, M14) are shown in the user's time zone, or UTC when it is unknown.
 
 ## Reminders and cron
 
