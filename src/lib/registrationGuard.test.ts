@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { ConnectGuardState } from './connectGuard';
 import {
+	confirmRegistrationReplacement,
 	decideRegistrationStart,
 	isPendingRegistrationExpired,
 	isRegistrationBanned,
@@ -22,6 +24,16 @@ function makeState(overrides: Partial<RegistrationState> = {}): RegistrationStat
 		pending_created_at: null,
 		updated_at: BASE_TIME,
 		ended_at: null,
+		...overrides,
+	};
+}
+
+function makeConnectGuard(overrides: Partial<ConnectGuardState> = {}): ConnectGuardState {
+	return {
+		attempts: 0,
+		stage: 1,
+		locked_until: addMinutes(BASE_TIME, 30),
+		updated_at: BASE_TIME,
 		...overrides,
 	};
 }
@@ -94,7 +106,7 @@ describe('decideRegistrationStart', () => {
 		expect(decision.state).toEqual(makeState({ updated_at: now }));
 	});
 
-	it('(b) reports already_registered without writing when user_created = true, even after 15+ days', () => {
+	it('(b) asks for confirmation without writing when user_created = true, even after 15+ days', () => {
 		const created = makeState({
 			user_created: true,
 			banned_until: addDays(BASE_TIME, 100), // (b) must take priority over (c)
@@ -102,7 +114,7 @@ describe('decideRegistrationStart', () => {
 		});
 		const now = addDays(BASE_TIME, 30);
 		const decision = decideRegistrationStart(created, now);
-		expect(decision.event).toBe('already_registered');
+		expect(decision.event).toBe('confirmation_required');
 		expect(decision.shouldWrite).toBe(false);
 		expect(decision.state).toBe(created);
 	});
@@ -175,6 +187,149 @@ describe('decideRegistrationStart', () => {
 		expect(decision.shouldWrite).toBe(true);
 		expect(decision.state.failed_registrations).toBe(0);
 		expect(decision.state.banned_until).toBeNull();
+	});
+
+	it('refuses /register without writing while a /connect lockout is active, regardless of registration state', () => {
+		const lockedUntil = addHours(BASE_TIME, 6);
+		const guard = makeConnectGuard({ stage: 2, locked_until: lockedUntil });
+		const now = addMinutes(BASE_TIME, 10);
+
+		const noRow = decideRegistrationStart(null, now, guard);
+		expect(noRow).toEqual({
+			state: null,
+			shouldWrite: false,
+			event: 'connect_locked',
+			blockedUntil: lockedUntil,
+		});
+
+		const created = makeState({ user_created: true, updated_at: BASE_TIME });
+		expect(decideRegistrationStart(created, now, guard)).toEqual({
+			state: created,
+			shouldWrite: false,
+			event: 'connect_locked',
+			blockedUntil: lockedUntil,
+		});
+
+		const pending = makeState({
+			pending_username: 'alice1234',
+			pending_step: 'confirm_code',
+			pending_created_at: BASE_TIME,
+		});
+		expect(decideRegistrationStart(pending, now, guard)).toEqual({
+			state: pending,
+			shouldWrite: false,
+			event: 'connect_locked',
+			blockedUntil: lockedUntil,
+		});
+	});
+
+	it('resumes normal /register behavior once the /connect lockout has ended', () => {
+		const lockedUntil = addMinutes(BASE_TIME, 30);
+		const guard = makeConnectGuard({ stage: 1, locked_until: lockedUntil });
+
+		expect(decideRegistrationStart(null, lockedUntil, guard)).toEqual({
+			state: makeState({ updated_at: lockedUntil }),
+			shouldWrite: true,
+			event: 'start_fresh',
+		});
+
+		const created = makeState({ user_created: true, updated_at: BASE_TIME });
+		expect(decideRegistrationStart(created, lockedUntil, guard)).toEqual({
+			state: created,
+			shouldWrite: false,
+			event: 'confirmation_required',
+		});
+	});
+
+	it('returns the later date when both a /connect lockout and a registration ban are active', () => {
+		const now = addMinutes(BASE_TIME, 10);
+
+		// Registration ban ends after /connect lockout
+		const lockEarlier = addHours(BASE_TIME, 6);
+		const banLater = addDays(BASE_TIME, 15);
+		const bannedLonger = makeState({ failed_registrations: 3, banned_until: banLater });
+		expect(decideRegistrationStart(bannedLonger, now, makeConnectGuard({ stage: 2, locked_until: lockEarlier }))).toEqual({
+			state: bannedLonger,
+			shouldWrite: false,
+			event: 'connect_locked',
+			blockedUntil: banLater,
+		});
+
+		// /connect lockout ends after registration ban
+		const banEarlier = addHours(BASE_TIME, 2);
+		const lockLater = addHours(BASE_TIME, 24);
+		const bannedShorter = makeState({ failed_registrations: 3, banned_until: banEarlier });
+		expect(decideRegistrationStart(bannedShorter, now, makeConnectGuard({ stage: 4, locked_until: lockLater }))).toEqual({
+			state: bannedShorter,
+			shouldWrite: false,
+			event: 'connect_locked',
+			blockedUntil: lockLater,
+		});
+	});
+});
+
+describe('confirmRegistrationReplacement', () => {
+	it('returns fresh state, row replacement flag, and previous account ban instructions after second confirmation', () => {
+		const created = makeState({
+			failed_registrations: 2,
+			user_created: true,
+			updated_at: BASE_TIME,
+		});
+		const now = addDays(BASE_TIME, 2);
+
+		expect(confirmRegistrationReplacement(created, now)).toEqual({
+			event: 'replace_account',
+			shouldWrite: true,
+			replaceRow: true,
+			state: makeState({
+				failed_registrations: 0,
+				banned_until: null,
+				user_created: false,
+				updated_at: now,
+				ended_at: null,
+			}),
+			previousAccount: {
+				banned: 1,
+				banned_by: 'S',
+				ban_reason: 'registered a new account',
+				banned_at: now,
+				tg_id: 0,
+				history_ended_by: 'R',
+				history_ended_at: now,
+			},
+		});
+	});
+
+	it('refuses the second confirmation without writing while a /connect lockout is active', () => {
+		const created = makeState({ user_created: true, updated_at: BASE_TIME });
+		const lockedUntil = addHours(BASE_TIME, 18);
+		const guard = makeConnectGuard({ stage: 3, locked_until: lockedUntil });
+		const now = addMinutes(BASE_TIME, 15);
+
+		expect(confirmRegistrationReplacement(created, now, guard)).toEqual({
+			event: 'connect_locked',
+			shouldWrite: false,
+			replaceRow: false,
+			state: created,
+			blockedUntil: lockedUntil,
+		});
+	});
+
+	it('does not write when there is no open connected account row', () => {
+		expect(confirmRegistrationReplacement(null, BASE_TIME)).toEqual({
+			event: 'not_registered',
+			shouldWrite: false,
+			replaceRow: false,
+			state: null,
+		});
+
+		const notCreated = makeState({ user_created: false, updated_at: BASE_TIME });
+		expect(confirmRegistrationReplacement(notCreated, BASE_TIME)).toEqual({
+			event: 'not_registered',
+			shouldWrite: false,
+			replaceRow: false,
+			state: notCreated,
+		});
 	});
 });
 
