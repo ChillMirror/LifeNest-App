@@ -8,21 +8,27 @@ DROP TABLE IF EXISTS users;
 
 CREATE TABLE users (
   id TEXT PRIMARY KEY,
-  tg_id INTEGER NOT NULL UNIQUE,
+  tg_id INTEGER NOT NULL,
   username TEXT NOT NULL UNIQUE CHECK (length(username) BETWEEN 8 AND 24 AND username NOT GLOB '*[^a-z0-9]*'),
   recovery_code_hash TEXT NOT NULL,
   timezone TEXT NOT NULL DEFAULT 'UTC',
   state TEXT,
   created_at INTEGER NOT NULL,
-  alert_per_lockout INTEGER CHECK (alert_per_lockout IN (0, 1))
+  alert_per_lockout INTEGER CHECK (alert_per_lockout IN (0, 1)),
+  banned INTEGER NOT NULL DEFAULT 0 CHECK (banned IN (0, 1)),
+  banned_by TEXT CHECK (banned_by GLOB '[A-Z0-9]'),
+  ban_reason TEXT,
+  banned_at INTEGER
 );
+CREATE UNIQUE INDEX idx_users_tg_id_nonzero ON users(tg_id) WHERE tg_id <> 0;
 
 CREATE TABLE tg_id_history (
   id TEXT PRIMARY KEY,
   tg_id INTEGER NOT NULL,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  ended_at INTEGER
+  ended_at INTEGER,
+  ended_by TEXT CHECK (ended_by GLOB '[A-Z0-9]')
 );
 CREATE INDEX idx_tg_id_history_user ON tg_id_history(user_id);
 
