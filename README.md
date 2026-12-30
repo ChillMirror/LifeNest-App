@@ -2,44 +2,47 @@
 
 **Your cozy corner for tracking life.**
 
-LifeNest is a personal Telegram bot that helps you check in with yourself: log your mood, get gentle reminders at the times you choose, and (soon) build healthy mental habits like gratitude and thought journaling. Formerly *TrackYourLife*.
+LifeNest is a personal Telegram bot that helps you check in with yourself: log your mood, get gentle reminders and build small, healthy habits. Formerly *TrackYourLife*.
+
+> 🌱 LifeNest is a work in progress and isn't open to the public yet.
 
 ## ✨ Features
 
-### Available / in progress
+**Ready**
 
-- **Mood tracking**: rate your mood from 1 to 5 and add an optional note, right in Telegram
-- **Custom reminders**: pick a preset (morning / noon / evening, with or without afternoon, etc.) or choose your own times, in 5-minute steps
-- **Reliable scheduling**: a cron job runs every 5 minutes with a 1-hour catch-up window, so no reminder is missed and none is sent twice
-- **Passwordless accounts**: no email, no password
-  - `/register`: creates your account and gives you a one-time recovery code
-  - `/connect <code>`: restores your account on a new Telegram
-  - `/newcode`: generates a fresh recovery code
-- **Timezone-aware**: each user has their own IANA timezone (e.g. `Asia/Beirut`); everything is stored in UTC
-- **Multi-user ready**: built so it can be opened to more people later
+- 🔑 **Simple sign-up**: no email, no password, just a username and a recovery code
 
-### Coming soon
+**Coming next**
+
+- 🔄 **Account recovery**: get your account back on a new Telegram
+- 🌤️ **Mood tracking**: rate your mood from 1 to 5, say what made you feel that way, and add a note if you like
+- ⏰ **Reminders**: choose when LifeNest checks in with you, in your own timezone
+
+**Later**
 
 - 🫙 **Gratitude jar**: save the good moments
 - 💭 **Small reflections**: short daily prompts
-- 🧠 **Beck's thought record**: a cognitive-behavioral tool to examine and reframe difficult thoughts
+- 🧠 **Beck's thought record**: a tool from cognitive behavioral therapy to look at difficult thoughts differently
 
-## 🧱 Tech stack
+## 💬 Commands
 
-- TypeScript
-- Cloudflare Workers (bot webhook + cron triggers)
-- Cloudflare D1 (SQLite database)
-- Telegram Bot API
+| Command | What it does |
+| --- | --- |
+| `/start` | Says hello and shows you where to begin |
+| `/register` | Creates your account |
+| `/connect` | Brings your account to a new Telegram *(coming next)* |
+| `/newcode` | Gives you a new recovery code |
+| `/disconnect` | Disconnects your account from this Telegram *(coming next)* |
 
-## 🗄️ Data model (overview)
+## 🧱 Under the hood
 
-`users` · `telegram_accounts` · `moods` · `reminders`
+- **TypeScript** on **Cloudflare Workers**, with a cron trigger for reminders
+- **Cloudflare D1** (SQLite) for storage
+- **grammY** for the Telegram Bot API
+- **Vitest** for unit tests
+- Separate development and production environments
 
-Reminders store both the user's `local_time` and a UTC `fire_time` that the cron compares against, plus a `last_sent_at` column to prevent duplicates.
-
-## 🤝 Contributing
-
-This project follows a branch + pull request workflow: work on a feature branch, open a PR, merge into `main`. Merged branches are deleted automatically.
+The business rules are pure functions, kept apart from the Cloudflare code so they can be tested on their own. More details in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 📄 License
 
